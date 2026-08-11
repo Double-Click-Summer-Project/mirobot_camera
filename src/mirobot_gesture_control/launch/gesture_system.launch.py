@@ -112,8 +112,9 @@ def generate_launch_description() -> LaunchDescription:
                     auto_home,
                     value_type=bool,
                 ),
-                # Homing never implicitly authorizes later XYZ movement.
-                'enable_motion_after_auto_home': False,
+                # The full gesture workflow becomes ready for motion only
+                # after the Driver has positively confirmed Home completion.
+                'enable_motion_after_auto_home': True,
             },
         ],
     )
@@ -173,7 +174,8 @@ def generate_launch_description() -> LaunchDescription:
                 default_value='true',
                 description=(
                     'Start Home automatically after the dry-run or Serial '
-                    'Driver becomes ready; motion remains disabled afterward'
+                    'Driver becomes ready; enable motion only after Home is '
+                    'confirmed complete'
                 ),
             ),
             driver,

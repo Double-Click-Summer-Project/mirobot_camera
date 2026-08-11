@@ -335,10 +335,16 @@ class MirobotDriver(Node):
         self.create_timer(0.10, self._state_publish_timer)
         if self.auto_home:
             self.create_timer(0.10, self._auto_home_timer)
-            self.get_logger().warning(
-                "Automatic homing enabled: the robot will move as soon "
-                "as the serial connection is ready"
-            )
+            if self.dry_run:
+                self.get_logger().warning(
+                    "Automatic homing enabled in dry-run: $H will only be "
+                    "logged and no robot will move"
+                )
+            else:
+                self.get_logger().warning(
+                    "Automatic homing enabled: the robot will move after "
+                    "the serial connection and a fresh safe status are ready"
+                )
         self.get_logger().info(
             "Mirobot driver ready: "
             f"port={self.port}, baud={self.baud_rate}, "

@@ -41,6 +41,15 @@ class _Serial:
         self.payloads.append(payload)
         return len(payload)
 
+    def close(self) -> None:
+        self.is_open = False
+
+    def reset_input_buffer(self) -> None:
+        pass
+
+    def reset_output_buffer(self) -> None:
+        pass
+
 
 def _safe_real_driver(now: float = 100.0) -> MirobotDriver:
     driver = object.__new__(MirobotDriver)
@@ -211,6 +220,165 @@ def test_real_auto_home_allows_fresh_alarm_status() -> None:
 
     assert home_calls == ["home"]
     assert driver._auto_home_state == "waiting_home_completion"
+
+
+def test_auto_home_enables_motion_only_after_confirmed_completion() -> None:
+    """An in-progress Home cannot arm motion before confirmation."""
+    driver, logger = _auto_home_driver(dry_run=False)
+    driver.enable_motion_after_auto_home = True
+    driver._auto_home_state = "waiting_home_completion"
+    driver._homed = False
+    driver._homing_reserved = False
+    driver._homing_requested = True
+    driver._motion_enabled = False
+
+    driver._auto_home_timer()
+
+    assert driver._auto_home_state == "waiting_home_completion"
+    assert driver._motion_enabled is False
+
+    driver._homed = True
+    driver._homing_requested = False
+    driver._auto_home_timer()
+
+    assert driver._auto_home_state == "complete"
+    assert driver._motion_enabled is True
+    assert (
+        "info",
+        "Automatic homing complete; motion commands remain enabled",
+    ) in logger.messages
+
+
+def test_auto_home_timeout_fails_without_enabling_motion() -> None:
+    """A timed-out Home cannot reach the automatic motion-enable path."""
+    driver, logger = _auto_home_driver(dry_run=False)
+    now = time.monotonic()
+    driver.enable_motion_after_auto_home = True
+    driver._auto_home_state = "waiting_home_completion"
+    driver._homed = False
+    driver._homing_requested = True
+    driver._homing_sent_time = now - 10.0
+    driver._motion_enabled = False
+    driver._last_status_time = now
+    driver._last_state = "Idle"
+    driver._pending_motion_time = 0.0
+    driver._stale_warning_active = False
+    driver.homing_timeout = 1.0
+    driver.motion_completion_timeout = 120.0
+    driver._connected_publisher = _Publisher()
+    driver._motion_enabled_publisher = _Publisher()
+    driver._dry_run_publisher = _Publisher()
+    driver._hardware_enabled_publisher = _Publisher()
+    driver._busy_publisher = _Publisher()
+    driver._is_connected = lambda: True
+
+    driver._state_publish_timer()
+
+    assert driver._homing_requested is False
+    assert driver._homed is False
+    assert driver._motion_enabled is False
+    assert driver._motion_enabled_publisher.values[-1] is False
+    assert any(
+        level == "error" and "Homing confirmation timed out" in message
+        for level, message in logger.messages
+    )
+
+    driver._auto_home_timer()
+
+    assert driver._auto_home_state == "failed"
+    assert driver._motion_enabled is False
+
+
+def test_fault_disables_motion_when_auto_enable_is_configured() -> None:
+    """A fault revokes motion even after an auto-Home enabled it."""
+    driver, logger = _auto_home_driver(dry_run=False)
+    driver.enable_motion_after_auto_home = True
+    driver._auto_home_state = "complete"
+    driver._homed = True
+    driver._motion_enabled = True
+    driver._connection_epoch = 4
+
+    driver._set_fault_state("Alarm: test fault", source_epoch=4)
+
+    assert driver._motion_enabled is False
+    assert driver._homed is False
+    assert driver._homing_requested is False
+    assert driver._busy is True
+
+    driver._auto_home_timer()
+
+    assert driver._motion_enabled is False
+    assert any(
+        level == "error" and "motion disabled" in message
+        for level, message in logger.messages
+    )
+
+
+def test_reconnect_cannot_reenable_motion_before_new_home(
+    monkeypatch,
+) -> None:
+    """Each new Serial connection requires a newly confirmed auto-Home."""
+    driver, _logger = _auto_home_driver(dry_run=False)
+    driver.enable_motion_after_auto_home = True
+    driver.auto_home = True
+    driver._auto_home_state = "complete"
+    driver._homed = True
+    driver._motion_enabled = True
+    driver._connection_epoch = 10
+    driver._serial_lock = threading.RLock()
+    driver._write_lock = threading.Lock()
+    driver._last_send_time = 0.0
+    driver.min_send_period = 0.0
+    driver.port = "/dev/test-mirobot"
+    driver.baud_rate = 115200
+
+    disconnected_serial = _Serial()
+    driver._serial = disconnected_serial
+    driver._drop_serial(disconnected_serial, OSError("test disconnect"))
+
+    assert disconnected_serial.is_open is False
+    assert driver._auto_home_state == "waiting_home_request"
+    assert driver._homed is False
+    assert driver._motion_enabled is False
+
+    reconnected_serial = _Serial()
+    monkeypatch.setattr(
+        "mirobot_driver.driver.serial.Serial",
+        lambda **_kwargs: reconnected_serial,
+    )
+    driver._try_connect()
+
+    assert driver._serial is reconnected_serial
+    assert driver._auto_home_state == "waiting_home_request"
+    assert driver._homed is False
+    assert driver._motion_enabled is False
+
+    # Reconnection alone has no status proof and therefore cannot start Home.
+    driver._auto_home_timer()
+    assert reconnected_serial.payloads == []
+    assert driver._motion_enabled is False
+
+    # A fresh safe state starts a new Home, but still does not arm motion.
+    driver._last_status_time = time.monotonic()
+    driver._last_state = "Idle"
+    driver._auto_home_timer()
+
+    assert reconnected_serial.payloads == [b"$H\r\n"]
+    assert driver._auto_home_state == "waiting_home_completion"
+    assert driver._homing_requested is True
+    assert driver._homed is False
+    assert driver._motion_enabled is False
+
+    driver._auto_home_timer()
+    assert driver._motion_enabled is False
+
+    driver._homed = True
+    driver._homing_requested = False
+    driver._busy = False
+    driver._auto_home_timer()
+
+    assert driver._auto_home_state == "complete"
+    assert driver._motion_enabled is True
 
 
 def test_real_auto_home_fails_closed_without_hardware_authorization() -> None:

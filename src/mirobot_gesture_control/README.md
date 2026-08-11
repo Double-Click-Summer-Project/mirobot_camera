@@ -206,16 +206,15 @@ ros2 launch mirobot_gesture_control gesture_system.launch.py \
   hardware_enabled:=false
 ```
 
-전체 launch의 `auto_home` 기본값은 `true`다. dry-run에서는 Serial을 열지 않으므로 시작 시 Home 명령 `$H`도 로그에만 표시되고 실제 로봇은 움직이지 않는다. 자동 Home 자체를 끄려면 `auto_home:=false`를 추가한다.
+전체 launch의 `auto_home` 기본값은 `true`다. dry-run에서는 Serial을 열지 않으므로 시작 시 Home 명령 `$H`도 로그에만 표시되고 실제 로봇은 움직이지 않는다. 자동 Home이 끝나면 `/mirobot/motion_enabled`도 자동으로 `true`가 된다.
 
-### 터미널 2
+### 상태 확인과 제스처 시험
 
 ```bash
-ros2 service call /mirobot/set_motion_enabled \
-  std_srvs/srv/SetBool "{data: true}"
+ros2 topic echo /mirobot/motion_enabled
 ```
 
-`/mirobot/dry_run: true`와 `/mirobot/motion_enabled: true`를 확인한다. `Open_Palm`을 보여 준 뒤 5초 안에 동작을 시험한다. Serial은 열리지 않고 G-code 로그만 출력된다.
+`/mirobot/dry_run: true`와 `/mirobot/motion_enabled: true`가 확인되기 전에는 손동작을 보여 주지 않는다. 확인 후 `Open_Palm`을 보여 주고 5초 안에 동작을 시험한다. Serial은 열리지 않고 G-code 로그만 출력된다.
 
 ## 실제 Mirobot 실행
 
@@ -240,19 +239,27 @@ ros2 launch mirobot_gesture_control gesture_system.launch.py \
 
 ```bash
 ros2 topic echo /mirobot/status
-ros2 topic echo /mirobot/is_busy
+# non-Idle -> Idle 확인 후 Ctrl+C
+ros2 topic echo --once /mirobot/is_busy
+ros2 topic echo --once /mirobot/motion_enabled
 ```
 
-Home 상태가 `non-Idle -> Idle`로 바뀌고 `is_busy: false`가 된 것을 확인한 뒤 echo를 종료한다. 모션은 자동으로 허용되지 않으므로 다음 서비스를 사용자가 직접 호출한다.
-
-```bash
-ros2 service call /mirobot/set_motion_enabled \
-  std_srvs/srv/SetBool "{data: true}"
-```
+Home 상태가 `non-Idle -> Idle`로 바뀌고 `is_busy: false`가 되면 전체 launch가 `motion_enabled: true`로 자동 전환한다. 이 세 가지를 모두 확인하기 전에는 어떤 제어 손동작도 보여 주지 않는다. 자동 Home이 실패하거나 완료 판정을 받지 못하면 모션은 계속 차단된다.
 
 Driver는 `hardware_enabled=true`, 열린 Serial, 최신의 완전한 상태, Home 완료, 모션 허용, Idle과 not-busy를 다시 검사한다. 기본 Home 확인은 명령 뒤 `non-Idle → Idle`을 요구하며 `allow_idle_only_homing_confirmation` 기본값은 `false`다. `Victory`는 start 좌표 이동이지 Home이 아니다.
 
-자동 Home을 원하지 않으면 실제 모드 launch 명령에 `auto_home:=false`를 추가하고, 필요한 시점에 `/mirobot/home` 서비스를 수동으로 호출한다.
+### 자동 Home을 끈 경우
+
+전체 launch에 `auto_home:=false`를 추가하면 자동 Home과 자동 모션 허용이 모두 실행되지 않는다. `mirobot_driver`를 단독으로 실행할 때도 `auto_home`과 `enable_motion_after_auto_home`의 기본값은 각각 `false`다. 이 경우 연결을 확인한 뒤 다음 순서로 직접 진행한다.
+
+```bash
+ros2 service call /mirobot/home \
+  std_srvs/srv/Trigger "{}"
+
+# non-Idle -> Idle과 is_busy: false를 확인한 뒤 호출
+ros2 service call /mirobot/set_motion_enabled \
+  std_srvs/srv/SetBool "{data: true}"
+```
 
 ## 정지
 

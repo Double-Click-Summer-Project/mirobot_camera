@@ -49,10 +49,9 @@ def _node_action(
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or _call_name(node) != 'Node':
             continue
-        if (
-            _constant_string(_keyword(node, 'package')) == package
-            and _constant_string(_keyword(node, 'executable')) == executable
-        ):
+        package_name = _constant_string(_keyword(node, 'package'))
+        executable_name = _constant_string(_keyword(node, 'executable'))
+        if package_name == package and executable_name == executable:
             return node
     raise AssertionError(f'Node({package=}, {executable=}) was not found')
 
@@ -79,8 +78,8 @@ def _assert_launch_argument_default(
     assert _constant_string(default) == expected
 
 
-def test_gesture_system_auto_homes_but_keeps_motion_disabled() -> None:
-    """Full-system startup homes by default without arming later motion."""
+def test_gesture_system_auto_homes_then_enables_motion() -> None:
+    """Full-system startup arms motion only through auto-home completion."""
     package_dir = Path(__file__).resolve().parents[1]
     launch_path = package_dir / 'launch' / 'gesture_system.launch.py'
     tree = _parse(launch_path)
@@ -107,16 +106,22 @@ def test_gesture_system_auto_homes_but_keeps_motion_disabled() -> None:
         'enable_motion_after_auto_home',
     )
     assert isinstance(enable_after_home, ast.Constant)
-    assert enable_after_home.value is False
+    assert enable_after_home.value is True
 
 
-def test_standalone_driver_launch_does_not_auto_home_by_default() -> None:
-    """The generic driver launch retains its explicit no-motion default."""
+def test_standalone_driver_launch_keeps_automatic_actions_disabled() -> None:
+    """The generic driver launch retains its explicit safe defaults."""
     src_dir = Path(__file__).resolve().parents[2]
     launch_path = src_dir / 'mirobot_driver' / 'launch' / 'mirobot.launch.py'
+    tree = _parse(launch_path)
 
     _assert_launch_argument_default(
-        _parse(launch_path),
+        tree,
         'auto_home',
+        'false',
+    )
+    _assert_launch_argument_default(
+        tree,
+        'enable_motion_after_auto_home',
         'false',
     )
