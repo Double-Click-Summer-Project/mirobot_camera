@@ -13,7 +13,7 @@ mirobot_gesture_control/
 │   ├── webcam_test.py
 │   └── mediapipe_gesture_test.py
 ├── models/
-│   └── gesture_recognizer.task  # 별도 다운로드 후 배치
+│   └── gesture_recognizer.task  # 기본 인식 모델
 ├── test/
 │   └── test_gesture_logic.py
 ├── setup.py
@@ -60,7 +60,8 @@ ROS2 워크스페이스를 빌드하기 전에 MediaPipe Python 패키지를 설
 
 ```bash
 cd ~/mirobot_camera
-python3 -m pip install -r src/mirobot_gesture_control/requirements.txt
+python3 -m pip install --upgrade \
+  -r src/mirobot_gesture_control/requirements.txt
 ```
 
 ### 모델 준비
@@ -71,7 +72,7 @@ python3 -m pip install -r src/mirobot_gesture_control/requirements.txt
 share/mirobot_gesture_control/models/gesture_recognizer.task
 ```
 
-소스의 `models/gesture_recognizer.task`는 빌드할 때 위 경로로 설치되어야 합니다. 모델이 없다면 빈 파일을 만들지 말고 MediaPipe의 공식 Gesture Recognizer 모델을 내려받은 뒤 다시 빌드하십시오.
+저장소에 포함된 `models/gesture_recognizer.task`는 빌드할 때 위 경로로 설치됩니다. 파일이 없거나 크기가 0이라면 빈 파일을 만들지 말고 MediaPipe의 공식 Gesture Recognizer 모델을 내려받은 뒤 다시 빌드하십시오.
 
 ```bash
 cd ~/mirobot_camera

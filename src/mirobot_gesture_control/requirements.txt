@@ -1,1 +1,6 @@
-mediapipe>=0.10.0
+# Keep the ROS 2 Humble / Ubuntu 22.04 Python stack on the NumPy 1.x ABI.
+# OpenCV 4.12+ requires NumPy 2 on Python 3.10, while the system Matplotlib
+# shipped with Jammy is compiled against NumPy 1.x.
+numpy>=1.23.5,<2.0
+opencv-contrib-python>=4.8,<4.12
+mediapipe>=0.10.0,<1.0

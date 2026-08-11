@@ -13,7 +13,7 @@ mirobot_camera/
 │       │   ├── webcam_test.py
 │       │   └── mediapipe_gesture_test.py
 │       ├── models/
-│       │   └── gesture_recognizer.task  # 다운로드 후 생성
+│       │   └── gesture_recognizer.task  # 기본 인식 모델
 │       ├── test/
 │       │   └── test_gesture_logic.py
 │       ├── package.xml
@@ -31,10 +31,12 @@ cd mirobot_camera
 
 source /opt/ros/humble/setup.bash
 rosdep install --from-paths src --ignore-src -r -y
-python3 -m pip install -r src/mirobot_gesture_control/requirements.txt
+python3 -m pip install --upgrade \
+  -r src/mirobot_gesture_control/requirements.txt
 ```
 
-MediaPipe Gesture Recognizer 모델을 내려받는다.
+기본 MediaPipe Gesture Recognizer 모델은 저장소에 포함되어 있다. 파일이
+없거나 크기가 0인 경우에만 다음 명령으로 다시 내려받는다.
 
 ```bash
 mkdir -p src/mirobot_gesture_control/models
@@ -43,7 +45,7 @@ curl -L \
   -o src/mirobot_gesture_control/models/gesture_recognizer.task
 ```
 
-모델을 받은 뒤 패키지를 빌드한다.
+패키지를 빌드한다.
 
 ```bash
 colcon build --packages-select mirobot_gesture_control
