@@ -8,18 +8,19 @@ window are labels only.
 from __future__ import annotations
 
 import argparse
-import math
-import time
 from dataclasses import dataclass
+import math
 from pathlib import Path
+import time
 from typing import Any, Optional, Sequence
 
 from .gesture_logic import (
     DEFAULT_HOLD_SECONDS,
+    DEFAULT_MAX_FRAME_GAP_SECONDS,
     DEFAULT_MIN_SCORE,
     GestureStabilizer,
-    ModelPathError,
     get_mapped_action,
+    ModelPathError,
     resolve_model_path,
 )
 
@@ -115,6 +116,15 @@ def _non_negative_seconds(value: str) -> float:
     return parsed
 
 
+def _positive_seconds(value: str) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed) or parsed <= 0.0:
+        raise argparse.ArgumentTypeError(
+            'seconds must be a positive finite value'
+        )
+    return parsed
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Create the command-line parser without importing camera libraries."""
     parser = argparse.ArgumentParser(
@@ -141,6 +151,15 @@ def build_parser() -> argparse.ArgumentParser:
         '--hold-seconds',
         type=_non_negative_seconds,
         default=DEFAULT_HOLD_SECONDS,
+    )
+    parser.add_argument(
+        '--max-frame-gap-seconds',
+        type=_positive_seconds,
+        default=DEFAULT_MAX_FRAME_GAP_SECONDS,
+        help=(
+            'Reset an in-progress hold when frames are separated by more '
+            'than this many real seconds.'
+        ),
     )
     parser.add_argument('--width', type=_positive_int, default=640)
     parser.add_argument('--height', type=_positive_int, default=480)
@@ -566,6 +585,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
         stabilizer = GestureStabilizer(
             min_score=args.min_score,
             hold_seconds=args.hold_seconds,
+            max_frame_gap_seconds=args.max_frame_gap_seconds,
         )
         return _run_camera_loop(
             cv2=cv2,

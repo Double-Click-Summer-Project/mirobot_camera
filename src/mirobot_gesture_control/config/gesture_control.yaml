@@ -1,0 +1,38 @@
+gesture_recognizer_node:
+  ros__parameters:
+    camera_index: 0
+    model_path: ''
+    min_score: 0.7
+    hold_seconds: 0.7
+    max_frame_gap_seconds: 0.5
+    width: 640
+    height: 480
+    show_window: true
+    timer_period_s: 0.01
+    gesture_topic: /gesture_cmd
+
+gesture_controller:
+  ros__parameters:
+    gesture_topic: /gesture_cmd
+    xyz_topic: /mirobot/xyz_command
+    pump_service: /mirobot/set_pump
+    busy_topic: /mirobot/is_busy
+    motion_enabled_topic: /mirobot/motion_enabled
+    connected_topic: /mirobot/connected
+    driver_dry_run_topic: /mirobot/dry_run
+
+    # Direct execution of gesture_controller is safe by default.  The full
+    # launch overrides this to false while keeping the bundled driver in its
+    # separate dry-run mode.
+    dry_run: true
+    driver_dry_run: false
+    hardware_enabled: false
+    ready_timeout_s: 5.0
+
+    # Valid in-range examples for dry-run only.  They are deliberately marked
+    # unconfigured and cannot move a real driver until the operator validates
+    # the installation-specific positions and sets the matching flags true.
+    pick_position_m: [0.200, 0.000, 0.150]
+    start_position_m: [0.200, 0.000, 0.220]
+    pick_position_configured: false
+    start_position_configured: false

@@ -1,28 +1,51 @@
 # Mirobot Camera
 
-ROS 2 Humble에서 웹캠과 MediaPipe로 손동작을 독립적으로 확인하는 프로젝트다.
+ROS 2 Humble에서 웹캠과 MediaPipe 손동작으로 WLKATA Mirobot을 단계적으로 시험하고 제어하는 프로젝트다.
+
+전체 시스템은 기본적으로 Serial을 열지 않는 dry-run으로 시작한다. 실제 로봇은 단독 인식과 dry-run을 끝내고 검증된 좌표를 설정한 뒤에만 연결한다.
 
 ## 폴더 구조
 
 ```text
 mirobot_camera/
 ├── src/
-│   └── mirobot_gesture_control/
+│   ├── mirobot_driver/                 # Serial, Home, XYZ, Pump 제어
+│   │   ├── config/mirobot.yaml
+│   │   ├── launch/mirobot.launch.py
+│   │   ├── mirobot_driver/
+│   │   │   ├── driver.py
+│   │   │   └── protocol.py
+│   │   └── LICENSE                     # MIT
+│   └── mirobot_gesture_control/         # MediaPipe 인식과 제스처 제어
+│       ├── config/gesture_control.yaml
+│       ├── launch/
+│       │   ├── gesture_recognition.launch.py
+│       │   └── gesture_system.launch.py
 │       ├── mirobot_gesture_control/
+│       │   ├── control_logic.py
 │       │   ├── gesture_logic.py
+│       │   ├── gesture_recognizer_node.py
+│       │   ├── gesture_controller.py
 │       │   ├── webcam_test.py
 │       │   └── mediapipe_gesture_test.py
 │       ├── models/
-│       │   └── gesture_recognizer.task  # 기본 인식 모델
-│       ├── test/
-│       │   └── test_gesture_logic.py
-│       ├── package.xml
-│       ├── requirements.txt
-│       └── setup.py
+│       │   ├── gesture_recognizer.task
+│       │   └── README.md
+│       └── test/
+├── LICENSE                              # Apache-2.0
 └── README.md
 ```
 
+RViz, Gazebo, Master/Slave와 YOLO 패키지는 이 손동작 제어에 필요하지 않아 포함하지 않는다.
+
 ## 설치 및 빌드
+
+이 PC에서 `rosdep`을 처음 사용하는 경우에만 초기화한다.
+
+```bash
+sudo rosdep init
+rosdep update
+```
 
 ```bash
 cd ~
@@ -33,153 +56,313 @@ source /opt/ros/humble/setup.bash
 rosdep install --from-paths src --ignore-src -r -y
 python3 -m pip install --upgrade \
   -r src/mirobot_gesture_control/requirements.txt
+
+colcon build --symlink-install \
+  --packages-select mirobot_driver mirobot_gesture_control
+source install/setup.bash
 ```
 
-기본 MediaPipe Gesture Recognizer 모델은 저장소에 포함되어 있다. 파일이
-없거나 크기가 0인 경우에만 다음 명령으로 다시 내려받는다.
+새 터미널에서는 다음 환경을 다시 적용한다.
+
+```bash
+cd ~/mirobot_camera
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+```
+
+MediaPipe 모델은 저장소에 포함되며 설치 후 다음 위치에 있다.
+
+```text
+share/mirobot_gesture_control/models/gesture_recognizer.task
+```
+
+모델이 없거나 비어 있을 때는 다시 내려받고 빌드한다.
 
 ```bash
 mkdir -p src/mirobot_gesture_control/models
 curl -L \
   https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/latest/gesture_recognizer.task \
   -o src/mirobot_gesture_control/models/gesture_recognizer.task
-```
 
-패키지를 빌드한다.
-
-```bash
-colcon build --packages-select mirobot_gesture_control
+colcon build --symlink-install \
+  --packages-select mirobot_gesture_control
 source install/setup.bash
 ```
 
-모델 경로를 따로 지정하지 않으면 설치된 다음 파일을 사용한다.
+모델 출처와 체크섬은 `src/mirobot_gesture_control/models/README.md`에 기록하며 설치 후 모델과 같은 `share/.../models/README.md`에서 확인할 수 있다.
 
-```text
-share/mirobot_gesture_control/models/gesture_recognizer.task
-```
+## 손동작과 동작
 
-모델이 없거나 비어 있으면 임시 파일을 만들지 않고 실제 경로와 다운로드 방법을 출력한 뒤 종료한다.
+| 손동작 | 만드는 방법 | 의미 |
+| --- | --- | --- |
+| `Thumb_Up` | 엄지를 제외한 네 손가락을 접고 엄지만 위로 올림 | `PUMP_ON` |
+| `Thumb_Down` | 엄지를 제외한 네 손가락을 접고 엄지만 아래로 내림 | `PUMP_OFF` |
+| `Closed_Fist` | 다섯 손가락을 모두 접어 주먹을 쥠 | `MOVE_TO_PICK` |
+| `Victory` | 검지와 중지만 펴서 V자를 만들고 나머지는 접음 | `RETURN_TO_START` |
+| `Open_Palm` | 다섯 손가락을 펴고 손바닥을 카메라 쪽으로 보임 | `READY` |
 
-## 웹캠 연결 확인
+## 1. 웹캠 연결 확인
 
-손동작 인식 없이 카메라 영상만 확인한다.
+Mirobot과 USB Serial 연결 없이 실행한다.
 
 ```bash
-cd ~/mirobot_camera
-source /opt/ros/humble/setup.bash
-source install/setup.bash
-
 ros2 run mirobot_gesture_control webcam_test
 ```
 
-카메라가 열리지 않으면 번호를 바꿔 실행한다.
+카메라가 열리지 않으면 번호를 바꾼다.
 
 ```bash
 ros2 run mirobot_gesture_control webcam_test --camera-index 1
 ```
 
-## MediaPipe 손동작 인식 단독 테스트
+`q`, `ESC` 또는 `Ctrl+C`로 종료한다.
 
-이 테스트는 Mirobot과 USB Serial 연결 없이 실행할 수 있으며 실제 Mirobot은 움직이지 않는다.
+## 2. MediaPipe 손동작 인식 단독 테스트
+
+이 테스트는 ROS 2 노드, Driver, Serial, Home, Topic, 로봇 이동과 펌프 제어를 실행하지 않는다. Mirobot 전원과 USB Serial 연결 없이 사용할 수 있다.
 
 ```bash
-cd ~/mirobot_camera
-source /opt/ros/humble/setup.bash
-source install/setup.bash
-
 ros2 run mirobot_gesture_control mediapipe_gesture_test
 ```
-
-영상은 거울처럼 좌우 반전된다. 한 손의 21개 Landmark, 연결선, 손 영역과 현재 인식 결과를 실시간으로 표시한다.
-
-`q` 또는 `ESC`를 누르면 종료하며 `Ctrl+C`로도 정상 종료할 수 있다.
-
-### 실행 옵션
 
 ```bash
 ros2 run mirobot_gesture_control mediapipe_gesture_test \
   --camera-index 1 \
-  --model-path /absolute/path/to/gesture_recognizer.task \
   --min-score 0.7 \
   --hold-seconds 0.7 \
+  --max-frame-gap-seconds 0.5 \
   --width 1280 \
   --height 720
 ```
 
-- `--camera-index`: 사용할 웹캠 번호
-- `--model-path`: 직접 사용할 `gesture_recognizer.task` 경로
-- `--min-score`: 최소 인식 점수, 기본값 `0.7`
-- `--hold-seconds`: 안정 판정 유지시간, 기본값 `0.7`초
-- `--width`, `--height`: 카메라에 요청할 영상 크기
+다른 모델은 `--model-path /absolute/path/gesture_recognizer.task`로 지정한다.
 
-## 테스트할 손 모양
+영상은 거울처럼 좌우 반전되며 한 손의 21개 Landmark, 연결선과 손 영역을 표시한다.
 
-한 번에 한 손만 카메라에 보이도록 한다.
-
-`Thumb_Up`:
-엄지를 제외한 네 손가락을 접고 엄지만 위로 올림
-
-`Thumb_Down`:
-엄지를 제외한 네 손가락을 접고 엄지만 아래로 내림
-
-`Closed_Fist`:
-다섯 손가락을 모두 접어 주먹을 쥠
-
-`Victory`:
-검지와 중지만 펴서 V자를 만들고 나머지 손가락은 접음
-
-`Open_Palm`:
-다섯 손가락을 모두 펴고 손바닥을 카메라 쪽으로 보임
-
-## 화면 정보
-
-| 항목 | 의미 |
+| 화면 항목 | 의미 |
 | --- | --- |
-| `Gesture` | 현재 프레임에서 인식한 손동작 |
-| `Score` | 현재 손동작에 대한 MediaPipe 신뢰도 |
-| `Hold Time` | 기준 점수 이상인 같은 손동작을 연속으로 유지한 실제 시간 |
-| `Stable` | 점수와 유지시간을 모두 만족했는지 여부 |
-| `Mapped Action` | 제스처의 의미를 보여주는 화면용 문자열 |
-| `FPS` | 현재 영상 처리 속도 |
+| `Gesture` | 안정화 전에도 매 프레임 바로 표시하는 현재 결과 |
+| `Score` | 현재 제스처의 MediaPipe 신뢰도 |
+| `Hold Time` | 기준 점수 이상의 같은 동작을 유지한 실제 시간 |
+| `Stable` | 점수와 유지시간 조건을 모두 만족했는지 여부 |
+| `Mapped Action` | 화면 안내용 의미이며 실제 명령이 아님 |
+| `FPS` | 현재 처리 속도 |
 
-현재 제스처는 안정화 전에도 매 프레임 즉시 표시한다. 손이 사라지거나 제스처가 바뀌면 `Hold Time`을 처음부터 다시 계산한다.
+손이 없으면 `No hand detected`, 판별하지 못하면 `Gesture: Unknown`, 점수가 낮으면 `Low confidence`가 표시된다. 안정화 중에는 `Hold gesture...`, 완료되면 `Stable: YES`, 대상이 아닌 제스처는 `Unsupported: 이름`이 표시된다.
 
-| 제스처 | `Mapped Action` |
-| --- | --- |
-| `Thumb_Up` | `PUMP_ON` |
-| `Thumb_Down` | `PUMP_OFF` |
-| `Closed_Fist` | `MOVE_TO_PICK` |
-| `Victory` | `RETURN_TO_START` |
-| `Open_Palm` | `READY` |
+인식이 불안정하면 역광을 피하고 손 전체와 손목 일부가 보이게 거리를 조절한다. 손가락이 겹치지 않게 방향을 바꾸고 같은 모양을 `0.7초` 이상 유지한다.
 
-손이 없으면 `No hand detected`, 판별하지 못하면 `Gesture: Unknown`, 점수가 낮으면 `Low confidence`로 표시한다. 유지시간이 부족하면 `Hold gesture...`, 조건을 모두 만족하면 `Stable: YES`로 표시한다. 다른 기본 제스처는 `Unsupported: 제스처명`으로 표시하고 계속 실행한다.
+## 3. ROS 2 인식 Topic 확인
 
-안정된 손동작은 초록색, 인식 중이거나 점수가 낮은 상태는 노란색, 미지원 제스처와 오류는 빨간색, 일반 정보와 FPS는 흰색으로 표시한다.
+이 단계도 Driver와 Controller를 실행하지 않으므로 로봇이 움직이지 않는다.
 
-## 인식이 잘되지 않을 때
-
-- 손과 배경이 구분되도록 밝은 조명을 사용하고 강한 역광을 피한다.
-- 손 전체와 손목 일부가 보이도록 카메라와의 거리를 조절한다.
-- 손가락이 겹치지 않도록 손 방향을 바꾸고 손바닥을 카메라 쪽으로 향한다.
-- 손을 빠르게 움직이지 말고 같은 모양을 `0.7`초 이상 유지한다.
-- 화면이 나오지 않으면 `--camera-index 1`, `--camera-index 2`처럼 번호를 바꾼다.
-- 다른 프로그램이 웹캠을 사용 중인지 확인한다.
-- 모델 오류가 나면 출력된 실제 경로를 확인하거나 `--model-path`로 모델을 직접 지정한다.
-
-## 카메라 없이 테스트
-
-점수 기준, 유지시간, 상태 초기화, 제스처 변경, 동작 매핑, 미지원 제스처와 모델 경로 오류는 웹캠 없이 검사할 수 있다.
+### 터미널 1 - 인식 노드
 
 ```bash
-cd ~/mirobot_camera
-source /opt/ros/humble/setup.bash
+ros2 launch mirobot_gesture_control gesture_recognition.launch.py
+```
 
-colcon test --packages-select mirobot_gesture_control
+다른 카메라는 `camera_index:=1`처럼 지정한다.
+
+### 터미널 2 - Topic
+
+```bash
+ros2 topic echo /gesture_cmd
+```
+
+```text
+Topic: /gesture_cmd
+Type:  std_msgs/msg/String
+Data:  Thumb_Up | Thumb_Down | Closed_Fist | Victory | Open_Palm
+QoS:   RELIABLE, VOLATILE
+```
+
+기본 점수 `0.7`, 유지시간 `0.7초`를 만족한 지원 제스처만 안정화 순간에 한 번 발행한다. 손을 내리거나 다른 동작으로 바꿔야 같은 제스처를 다시 발행할 수 있다.
+
+프레임 처리 공백이 기본 `0.5초`를 넘으면 이전 후보와 유지시간을 초기화하므로, 일시 정지 뒤 곧바로 안정된 명령으로 판정하지 않는다.
+
+## 제어 흐름과 안전 상태
+
+```text
+Webcam → Gesture Recognizer → /gesture_cmd → Gesture Controller
+       → Mirobot Driver ROS API → Serial → Mirobot
+```
+
+Controller는 Serial을 직접 열지 않고 Driver의 ROS 인터페이스만 사용한다.
+
+| 인터페이스 | 타입 | 용도 |
+| --- | --- | --- |
+| `/mirobot/xyz_command` | `geometry_msgs/msg/Point` | meter 단위 XYZ 목표 |
+| `/mirobot/set_pump` | `std_srvs/srv/SetBool` | 펌프 ON/OFF |
+| `/mirobot/home` | `std_srvs/srv/Trigger` | 사용자가 호출하는 수동 Home |
+| `/mirobot/set_motion_enabled` | `std_srvs/srv/SetBool` | 이동 명시적 허용/차단 |
+| `/mirobot/dry_run` | `std_msgs/msg/Bool` | Driver 실제 실행 모드 확인과 Controller handshake |
+| `/mirobot/hardware_enabled` | `std_msgs/msg/Bool` | Driver 하드웨어 게이트 상태 |
+| `/mirobot/connected` | `std_msgs/msg/Bool` | Serial 연결 상태 |
+| `/mirobot/motion_enabled` | `std_msgs/msg/Bool` | 이동 허용 상태 |
+| `/mirobot/is_busy` | `std_msgs/msg/Bool` | Driver 작업 상태 |
+
+`/mirobot/dry_run`과 `/mirobot/hardware_enabled`는 transient-local 상태 Topic이다. Controller는 설정값만 믿지 않고 `/mirobot/dry_run`으로 실제 Driver 모드를 확인한다. 첫 상태를 받기 전이거나 예상 모드와 다르면 능동 명령을 차단한다.
+
+| 실행 상태 | 결과 |
+| --- | --- |
+| Controller 단독 `dry_run=true` | Driver API로 펌프·XYZ 명령을 보내지 않음 |
+| Driver `dry_run=true` | Serial을 열지 않고 명령을 로그로만 확인 |
+| Driver `dry_run=false`, `hardware_enabled=false` | Serial은 열 수 있지만 Home, 모션 허용, 이동과 펌프 ON을 차단 |
+| Driver `dry_run=false`, `hardware_enabled=true` | 추가 상태 게이트를 모두 만족한 명령만 실제 전송 |
+
+펌프 OFF는 실제 Serial이 연결돼 있으면 READY, Home, 모션과 하드웨어 게이트 없이 시도할 수 있다.
+
+### READY 5초 규칙
+
+MediaPipe의 `0.7초`는 제스처 인식 안정화 시간이고, Controller의 `5초`는 명령 권한의 유효시간이다.
+
+- `Open_Palm`으로 다음 능동 명령 한 번을 최대 `5초` 동안 허용한다.
+- `Thumb_Up`, `Closed_Fist`, `Victory`의 실행 시도 한 번이 READY를 소비한다. 상태 문제로 거부된 시도도 포함한다.
+- `Thumb_Down`은 READY 없이 펌프 OFF를 요청하며 READY도 해제한다.
+- Driver 모드 불일치, 실제 모드의 연결 해제, 모션 비활성화, busy 상태 같은 안전하지 않은 상태 변화는 READY를 해제한다.
+- 시간이 지났거나 명령이 거부되면 상태를 바로잡은 뒤 `Open_Palm`부터 다시 보여 준다.
+
+## 이동 좌표 설정
+
+`Closed_Fist`와 `Victory`는 각각 pick과 start 위치로 이동한다. 기본값은 dry-run 로그용 예시이며 실제 로봇에서 검증된 좌표가 아니다.
+
+`src/mirobot_gesture_control/config/gesture_control.yaml`을 수정한다.
+
+```yaml
+pick_position_m: [0.200, 0.000, 0.150]
+start_position_m: [0.200, 0.000, 0.220]
+pick_position_configured: false
+start_position_configured: false
+ready_timeout_s: 5.0
+```
+
+좌표 단위는 meter이다. 실제 환경에서 저속으로 검증한 뒤에만 좌표와 해당 `configured` 값을 `true`로 바꾸고 다시 빌드한다.
+
+```bash
+colcon build --symlink-install \
+  --packages-select mirobot_gesture_control
+source install/setup.bash
+```
+
+## 4. 전체 시스템 dry-run
+
+Serial을 열지 않고 인식 → Topic → Controller → Driver 흐름을 확인한다.
+
+### 터미널 1 - 전체 시스템
+
+```bash
+ros2 launch mirobot_gesture_control gesture_system.launch.py \
+  driver_dry_run:=true \
+  hardware_enabled:=false
+```
+
+`driver_dry_run:=true`에서는 Serial을 열지 않고 생성한 G-code만 로그에 표시한다. 전체 launch는 Controller의 자체 dry-run을 해제하지만 Driver의 독립 dry-run은 유지한다.
+
+### 터미널 2 - 모션 게이트
+
+```bash
+ros2 service call /mirobot/set_motion_enabled \
+  std_srvs/srv/SetBool "{data: true}"
+```
+
+`/mirobot/dry_run`이 `true`이고 `/mirobot/motion_enabled`가 `true`인지 확인한다. `Open_Palm`을 보여 준 뒤 5초 안에 `Thumb_Up`, `Closed_Fist` 또는 `Victory`를 시험한다. 예시 좌표와 펌프 명령은 로그까지만 전달된다.
+
+## 5. 실제 Mirobot 연결
+
+다음 조건을 모두 만족한 뒤 진행한다.
+
+- 웹캠, MediaPipe 단독 테스트와 `/gesture_cmd` 확인 완료
+- 전체 시스템 dry-run 완료
+- pick/start 좌표를 실제 환경에서 검증하고 두 `configured` 값을 `true`로 변경
+- 실제 Serial 포트, 권한, 로봇 작업 공간과 물리적 정지 방법 확인
+
+포트 권한이 없으면 다음 명령을 실행하고 다시 로그인한다.
+
+```bash
+sudo usermod -aG dialout $USER
+```
+
+### 터미널 1 - 실제 모드
+
+손을 카메라에서 내리고 로봇 주변을 확인한 뒤 실행한다.
+
+```bash
+ros2 launch mirobot_gesture_control gesture_system.launch.py \
+  port:=/dev/ttyUSB0 \
+  driver_dry_run:=false \
+  hardware_enabled:=true
+```
+
+### 터미널 2 - 상태, Home과 모션 허용
+
+다음 상태가 차례로 확인될 때만 진행한다.
+
+```bash
+ros2 topic echo --once /mirobot/dry_run
+ros2 topic echo --once /mirobot/hardware_enabled
+ros2 topic echo --once /mirobot/connected
+```
+
+각각 `false`, `true`, `true`여야 한다. 자동 Home은 사용하지 않는다.
+
+```bash
+ros2 service call /mirobot/home \
+  std_srvs/srv/Trigger "{}"
+
+ros2 topic echo /mirobot/is_busy
+```
+
+Home이 물리적으로 끝나고 `is_busy: false`가 된 뒤 `Ctrl+C`로 echo를 종료하고 모션을 허용한다.
+
+```bash
+ros2 service call /mirobot/set_motion_enabled \
+  std_srvs/srv/SetBool "{data: true}"
+```
+
+기본 Home 판정은 Home 명령 뒤 `non-Idle → Idle` 상태 변화를 요구한다. `allow_idle_only_homing_confirmation`은 기본 `false`이며, 해당 펌웨어 동작을 직접 검증하지 않았다면 켜지 않는다.
+
+실제 Driver는 `hardware_enabled=true`, 열린 Serial, 최신의 완전한 상태, Home 완료, 모션 허용, Idle, not-busy 조건을 다시 검사한다. 펌프 ON과 XYZ 이동은 Controller의 READY까지 모두 만족해야 한다. `Victory`는 설정된 start 위치로 이동하는 명령이며 Home이 아니다.
+
+## 정지와 비상 대응
+
+정상 종료 전 펌프 OFF와 새 모션 명령 차단을 명시적으로 요청한다.
+
+```bash
+ros2 service call /mirobot/set_pump \
+  std_srvs/srv/SetBool "{data: false}"
+
+ros2 service call /mirobot/set_motion_enabled \
+  std_srvs/srv/SetBool "{data: false}"
+```
+
+서비스 응답과 실제 펌프 상태를 확인한 뒤 전체 시스템 터미널에서 `Ctrl+C`를 누른다. `set_motion_enabled: false`는 새 명령을 막을 뿐 이미 진행 중인 동작을 비상 정지하지 않는다.
+
+Driver의 `pump_off_on_shutdown` 기본값은 `true`이며, 실제 Serial이 열려 있으면 종료 중 펌프 OFF를 한 번의 제한된 Serial 쓰기로 시도한다. 장치 ACK를 기다리거나 실제 펌프 OFF를 확인하지 않는 best-effort 처리이며, 진행 중인 로봇 동작도 정지시키지 않는다.
+
+**비상 상황에서는 소프트웨어 Topic, 서비스 또는 종료 처리에 의존하지 말고 Mirobot의 물리적 비상 정지, 전원 차단과 진공 해제 절차를 사용한다.**
+
+## 권장 실습 순서
+
+```text
+1. webcam_test로 카메라 연결 확인
+2. mediapipe_gesture_test로 손동작과 인식 점수 확인
+3. gesture_recognizer_node로 /gesture_cmd 발행 확인
+4. 전체 시스템을 dry-run으로 확인
+5. 검증된 좌표로 실제 Mirobot 연결
+```
+
+## 테스트
+
+자동 테스트는 실제 웹캠이나 Mirobot 연결을 요구하지 않는다.
+
+```bash
+colcon test --packages-select mirobot_driver mirobot_gesture_control
 colcon test-result --verbose
 ```
 
-## 안전 범위
+실제 영상 품질, 카메라 번호, Serial 연결, Home, 좌표 이동, 펌프 흡착과 물리적 정지는 장치가 연결된 환경에서 직접 확인해야 한다.
 
-`ros2 run`은 설치된 콘솔 실행 파일을 찾는 데만 사용한다. `mediapipe_gesture_test`는 ROS 2 노드가 아니며 Mirobot Driver 실행, Serial Port 연결, Home, 로봇 이동, 펌프 제어, `/gesture_cmd` Topic 발행 또는 기타 ROS 2 제어 명령을 수행하지 않는다.
+## 라이선스와 모델 출처
 
-화면의 `Mapped Action`은 의미를 보여주는 문자열일 뿐 실제 로봇 명령이 아니다.
+프로젝트 자체 작성 코드의 기본 라이선스는 Apache License 2.0이며 `src/mirobot_driver`는 해당 디렉터리의 MIT License를 따른다. 이 설명은 포함된 MediaPipe 모델의 라이선스를 주장하지 않는다. 모델의 출처, 체크섬과 확인 사항은 `src/mirobot_gesture_control/models/README.md`를 확인한다.

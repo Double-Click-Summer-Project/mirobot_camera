@@ -4,11 +4,13 @@ from pathlib import Path
 
 from mirobot_gesture_control.gesture_logic import (
     DEFAULT_HOLD_SECONDS,
+    DEFAULT_MAX_FRAME_GAP_SECONDS,
     DEFAULT_MIN_SCORE,
     GESTURE_ACTIONS,
     GestureStabilizer,
     ModelPathError,
     resolve_model_path,
+    StableGestureCommandLatch,
 )
 
 import pytest
@@ -26,6 +28,7 @@ def test_default_thresholds_and_score_boundary() -> None:
     """A score equal to the threshold starts, rather than rejects, a hold."""
     assert DEFAULT_MIN_SCORE == pytest.approx(0.7)
     assert DEFAULT_HOLD_SECONDS == pytest.approx(0.7)
+    assert DEFAULT_MAX_FRAME_GAP_SECONDS == pytest.approx(0.5)
 
     state = make_stabilizer().update(
         hand_detected=True,
@@ -107,11 +110,32 @@ def test_hold_boundary_is_stable_from_a_nonzero_time_origin() -> None:
     """Floating-point subtraction must not delay an exact hold boundary."""
     stabilizer = make_stabilizer()
     stabilizer.update(True, 'Closed_Fist', 0.95, now=10.0)
+    stabilizer.update(True, 'Closed_Fist', 0.95, now=10.4)
 
     stable = stabilizer.update(True, 'Closed_Fist', 0.95, now=10.7)
 
     assert stable.hold_time == pytest.approx(DEFAULT_HOLD_SECONDS)
     assert stable.stable is True
+
+
+def test_frame_stall_restarts_hold_timing() -> None:
+    """A camera/processing stall cannot count as continuous observation."""
+    stabilizer = GestureStabilizer(
+        min_score=0.7,
+        hold_seconds=0.7,
+        max_frame_gap_seconds=0.5,
+    )
+    stabilizer.update(True, 'Thumb_Up', 0.9, now=1.0)
+    progress = stabilizer.update(True, 'Thumb_Up', 0.9, now=1.4)
+
+    after_stall = stabilizer.update(True, 'Thumb_Up', 0.9, now=2.0)
+    resumed = stabilizer.update(True, 'Thumb_Up', 0.9, now=2.4)
+
+    assert progress.hold_time == pytest.approx(0.4)
+    assert after_stall.hold_time == pytest.approx(0.0)
+    assert after_stall.stable is False
+    assert resumed.hold_time == pytest.approx(0.4)
+    assert resumed.stable is False
 
 
 def test_no_hand_resets_candidate_and_hold_time() -> None:
@@ -321,3 +345,79 @@ def test_package_share_model_path_is_used_when_no_override(
     resolved = resolve_model_path(package_share=tmp_path)
 
     assert Path(resolved) == model.resolve()
+
+
+def test_stable_command_latch_emits_once_per_continuous_gesture() -> None:
+    """A held stable gesture must not produce a command every frame."""
+    stabilizer = GestureStabilizer(min_score=0.7, hold_seconds=0.0)
+    latch = StableGestureCommandLatch()
+
+    first = stabilizer.update(True, 'Thumb_Up', 0.9, now=1.0)
+    held = stabilizer.update(True, 'Thumb_Up', 0.9, now=1.1)
+
+    assert latch.update(first) == 'Thumb_Up'
+    assert latch.update(held) is None
+    assert latch.latched_gesture == 'Thumb_Up'
+
+
+def test_stable_command_latch_rearms_after_stability_is_lost() -> None:
+    """The same command may be emitted again only after a release interval."""
+    stabilizer = GestureStabilizer(min_score=0.7, hold_seconds=0.0)
+    latch = StableGestureCommandLatch()
+
+    assert latch.update(
+        stabilizer.update(True, 'Victory', 0.9, now=2.0)
+    ) == 'Victory'
+    assert latch.update(
+        stabilizer.update(False, now=2.1)
+    ) is None
+    assert latch.update(
+        stabilizer.update(True, 'Victory', 0.9, now=2.2)
+    ) == 'Victory'
+
+
+@pytest.mark.parametrize(
+    ('gesture_name', 'score'),
+    [
+        ('Thumb_Up', 0.6),
+        ('None', 0.9),
+        ('Pointing_Up', 0.9),
+    ],
+)
+def test_latch_rearms_after_low_unknown_or_unsupported_frame(
+    gesture_name: str,
+    score: float,
+) -> None:
+    """Every non-stable classification interval releases the command latch."""
+    stabilizer = GestureStabilizer(min_score=0.7, hold_seconds=0.0)
+    latch = StableGestureCommandLatch()
+
+    assert latch.update(
+        stabilizer.update(True, 'Thumb_Up', 0.9, now=3.0)
+    ) == 'Thumb_Up'
+    assert latch.update(
+        stabilizer.update(True, gesture_name, score, now=3.1)
+    ) is None
+    assert latch.update(
+        stabilizer.update(True, 'Thumb_Up', 0.9, now=3.2)
+    ) == 'Thumb_Up'
+
+
+def test_latch_emits_a_direct_switch_to_a_different_stable_gesture() -> None:
+    """A different stable interval is not suppressed by the previous name."""
+    stabilizer = GestureStabilizer(min_score=0.7, hold_seconds=0.0)
+    latch = StableGestureCommandLatch()
+
+    first = stabilizer.update(True, 'Thumb_Up', 0.9, now=4.0)
+    switched = stabilizer.update(True, 'Victory', 0.9, now=4.1)
+    held = stabilizer.update(True, 'Victory', 0.9, now=4.2)
+
+    assert latch.update(first) == 'Thumb_Up'
+    assert latch.update(switched) == 'Victory'
+    assert latch.update(held) is None
+
+
+@pytest.mark.parametrize('gap', [0.0, -0.1, float('inf')])
+def test_max_frame_gap_must_be_positive_and_finite(gap: float) -> None:
+    with pytest.raises(ValueError, match='max_frame_gap_seconds'):
+        GestureStabilizer(max_frame_gap_seconds=gap)

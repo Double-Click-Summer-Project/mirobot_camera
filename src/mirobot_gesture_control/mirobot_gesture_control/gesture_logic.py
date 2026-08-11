@@ -6,16 +6,17 @@ decision logic can be tested without ROS, MediaPipe, OpenCV, or a webcam.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
+from pathlib import Path
 import shlex
 import time
-from dataclasses import dataclass
-from pathlib import Path
 from typing import Mapping, Optional, Union
 
 
 DEFAULT_MIN_SCORE = 0.7
 DEFAULT_HOLD_SECONDS = 0.7
+DEFAULT_MAX_FRAME_GAP_SECONDS = 0.5
 MODEL_FILENAME = 'gesture_recognizer.task'
 MODEL_DOWNLOAD_URL = (
     'https://storage.googleapis.com/mediapipe-models/gesture_recognizer/'
@@ -144,6 +145,7 @@ class GestureStabilizer:
         self,
         min_score: float = DEFAULT_MIN_SCORE,
         hold_seconds: float = DEFAULT_HOLD_SECONDS,
+        max_frame_gap_seconds: float = DEFAULT_MAX_FRAME_GAP_SECONDS,
     ) -> None:
         """Configure the confidence threshold and required hold duration."""
         if not math.isfinite(min_score) or not 0.0 <= min_score <= 1.0:
@@ -154,11 +156,20 @@ class GestureStabilizer:
             raise ValueError(
                 'hold_seconds must be a finite non-negative value'
             )
+        if (
+            not math.isfinite(max_frame_gap_seconds)
+            or max_frame_gap_seconds <= 0.0
+        ):
+            raise ValueError(
+                'max_frame_gap_seconds must be a positive finite value'
+            )
 
         self.min_score = float(min_score)
         self.hold_seconds = float(hold_seconds)
+        self.max_frame_gap_seconds = float(max_frame_gap_seconds)
         self._candidate_gesture: Optional[str] = None
         self._candidate_since: Optional[float] = None
+        self._last_update_time: Optional[float] = None
 
     @property
     def candidate_gesture(self) -> Optional[str]:
@@ -167,6 +178,11 @@ class GestureStabilizer:
 
     def reset(self) -> None:
         """Forget the current candidate and all accumulated hold time."""
+        self._reset_candidate()
+        self._last_update_time = None
+
+    def _reset_candidate(self) -> None:
+        """Clear hold state while retaining the current frame timestamp."""
         self._candidate_gesture = None
         self._candidate_since = None
 
@@ -209,8 +225,20 @@ class GestureStabilizer:
         if not math.isfinite(current_time):
             raise ValueError('now must be a finite monotonic timestamp')
 
+        frame_gap_broken = (
+            self._last_update_time is not None
+            and (
+                current_time < self._last_update_time
+                or current_time - self._last_update_time
+                > self.max_frame_gap_seconds
+            )
+        )
+        self._last_update_time = current_time
+        if frame_gap_broken:
+            self._reset_candidate()
+
         if not hand_detected:
-            self.reset()
+            self._reset_candidate()
             return self._state(
                 hand_detected=False,
                 gesture_name=None,
@@ -233,7 +261,7 @@ class GestureStabilizer:
             normalized_name is None
             or normalized_name in _UNKNOWN_GESTURE_NAMES
         ):
-            self.reset()
+            self._reset_candidate()
             return self._state(
                 hand_detected=True,
                 gesture_name=None,
@@ -245,7 +273,7 @@ class GestureStabilizer:
             )
 
         if normalized_name not in GESTURE_ACTIONS:
-            self.reset()
+            self._reset_candidate()
             return self._state(
                 hand_detected=True,
                 gesture_name=normalized_name,
@@ -257,7 +285,7 @@ class GestureStabilizer:
             )
 
         if normalized_score is None or normalized_score < self.min_score:
-            self.reset()
+            self._reset_candidate()
             return self._state(
                 hand_detected=True,
                 gesture_name=normalized_name,
@@ -288,3 +316,43 @@ class GestureStabilizer:
             supported=True,
             status=STATUS_STABLE if stable else STATUS_HOLDING,
         )
+
+
+class StableGestureCommandLatch:
+    """Emit one command for each continuous stable-gesture interval.
+
+    ``GestureStabilizer`` reports ``stable=True`` on every frame after the
+    hold threshold is reached.  A command publisher must not therefore
+    publish on every frame.  This latch emits the supported gesture name on
+    the first stable frame, then waits until stability is lost before it can
+    emit again.
+    """
+
+    def __init__(self) -> None:
+        """Create an initially unlatched command gate."""
+        self._latched_gesture: Optional[str] = None
+
+    @property
+    def latched_gesture(self) -> Optional[str]:
+        """Return the gesture suppressed until the interval ends."""
+        return self._latched_gesture
+
+    def reset(self) -> None:
+        """Allow the next stable supported gesture to be emitted."""
+        self._latched_gesture = None
+
+    def update(self, state: GestureState) -> Optional[str]:
+        """Return a newly stable gesture name, or ``None`` otherwise."""
+        if (
+            not state.stable
+            or not state.supported
+            or state.gesture_name is None
+        ):
+            self.reset()
+            return None
+
+        if state.gesture_name == self._latched_gesture:
+            return None
+
+        self._latched_gesture = state.gesture_name
+        return state.gesture_name
