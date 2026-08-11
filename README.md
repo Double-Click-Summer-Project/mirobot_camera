@@ -2,7 +2,7 @@
 
 ROS 2 Humble에서 웹캠과 MediaPipe 손동작으로 WLKATA Mirobot을 단계적으로 시험하고 제어하는 프로젝트다.
 
-전체 시스템은 기본적으로 Serial을 열지 않는 dry-run으로 시작한다. 실제 로봇은 단독 인식과 dry-run을 끝내고 검증된 좌표를 설정한 뒤에만 연결한다.
+전체 시스템은 기본적으로 Serial을 열지 않는 dry-run과 자동 Home으로 시작한다. dry-run에서는 시작할 때 `$H`를 로그로만 확인하며 실제 로봇은 움직이지 않는다. 실제 로봇은 단독 인식과 dry-run을 끝내고 검증된 좌표를 설정한 뒤에만 연결한다.
 
 ## 폴더 구조
 
@@ -194,7 +194,7 @@ Controller는 Serial을 직접 열지 않고 Driver의 ROS 인터페이스만 �
 | --- | --- | --- |
 | `/mirobot/xyz_command` | `geometry_msgs/msg/Point` | meter 단위 XYZ 목표 |
 | `/mirobot/set_pump` | `std_srvs/srv/SetBool` | 펌프 ON/OFF |
-| `/mirobot/home` | `std_srvs/srv/Trigger` | 사용자가 호출하는 수동 Home |
+| `/mirobot/home` | `std_srvs/srv/Trigger` | `auto_home` 비활성화 시 수동 Home 또는 Home 재시도 |
 | `/mirobot/set_motion_enabled` | `std_srvs/srv/SetBool` | 이동 명시적 허용/차단 |
 | `/mirobot/dry_run` | `std_msgs/msg/Bool` | Driver 실제 실행 모드 확인과 Controller handshake |
 | `/mirobot/hardware_enabled` | `std_msgs/msg/Bool` | Driver 하드웨어 게이트 상태 |
@@ -257,7 +257,9 @@ ros2 launch mirobot_gesture_control gesture_system.launch.py \
   hardware_enabled:=false
 ```
 
-`driver_dry_run:=true`에서는 Serial을 열지 않고 생성한 G-code만 로그에 표시한다. 전체 launch는 Controller의 자체 dry-run을 해제하지만 Driver의 독립 dry-run은 유지한다.
+`gesture_system.launch.py`의 `auto_home` 기본값은 `true`다. `driver_dry_run:=true`에서는 Serial을 열지 않으므로 시작 시 Home 명령 `$H`도 로그에만 표시되고 실제 로봇은 움직이지 않는다. 전체 launch는 Controller의 자체 dry-run을 해제하지만 Driver의 독립 dry-run은 유지한다.
+
+자동 Home 자체를 끄려면 launch 명령에 `auto_home:=false`를 추가한다.
 
 ### 터미널 2 - 모션 게이트
 
@@ -304,16 +306,16 @@ ros2 topic echo --once /mirobot/hardware_enabled
 ros2 topic echo --once /mirobot/connected
 ```
 
-각각 `false`, `true`, `true`여야 한다. 자동 Home은 사용하지 않는다.
+각각 `false`, `true`, `true`여야 한다. 이 두 실행 옵션을 모두 만족한 실제 모드에서만 Driver가 시작 시 `$H`를 자동 전송한다. `driver_dry_run:=false`이더라도 `hardware_enabled:=false`이면 자동 Home을 실제로 전송하지 않는다.
+
+`auto_home:=true`이면 Driver는 최신의 완전한 상태를 받은 뒤 `$H`를 보내며 Serial이 재연결될 때마다 자동 Home을 다시 수행한다. 작업 공간을 항상 비워 두거나 자동 이동이 안전하지 않으면 `auto_home:=false`를 사용한다.
 
 ```bash
-ros2 service call /mirobot/home \
-  std_srvs/srv/Trigger "{}"
-
+ros2 topic echo /mirobot/status
 ros2 topic echo /mirobot/is_busy
 ```
 
-Home이 물리적으로 끝나고 `is_busy: false`가 된 뒤 `Ctrl+C`로 echo를 종료하고 모션을 허용한다.
+Home 상태가 `non-Idle -> Idle`로 바뀌고 `is_busy: false`가 된 것을 확인한 뒤 echo를 종료한다. 모션은 자동으로 허용되지 않으므로 다음 서비스를 사용자가 직접 호출한다.
 
 ```bash
 ros2 service call /mirobot/set_motion_enabled \
@@ -321,6 +323,8 @@ ros2 service call /mirobot/set_motion_enabled \
 ```
 
 기본 Home 판정은 Home 명령 뒤 `non-Idle → Idle` 상태 변화를 요구한다. `allow_idle_only_homing_confirmation`은 기본 `false`이며, 해당 펌웨어 동작을 직접 검증하지 않았다면 켜지 않는다.
+
+자동 Home을 원하지 않으면 실제 모드 launch 명령에도 `auto_home:=false`를 추가하고, 필요한 시점에 `/mirobot/home` 서비스를 수동으로 호출한다.
 
 실제 Driver는 `hardware_enabled=true`, 열린 Serial, 최신의 완전한 상태, Home 완료, 모션 허용, Idle, not-busy 조건을 다시 검사한다. 펌프 ON과 XYZ 이동은 Controller의 READY까지 모두 만족해야 한다. `Victory`는 설정된 start 위치로 이동하는 명령이며 Home이 아니다.
 

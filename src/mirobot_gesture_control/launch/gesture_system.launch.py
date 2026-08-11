@@ -36,6 +36,7 @@ def generate_launch_description() -> LaunchDescription:
     baud_rate = LaunchConfiguration('baud_rate')
     driver_dry_run = LaunchConfiguration('driver_dry_run')
     hardware_enabled = LaunchConfiguration('hardware_enabled')
+    auto_home = LaunchConfiguration('auto_home')
 
     recognizer = Node(
         package='mirobot_gesture_control',
@@ -107,8 +108,11 @@ def generate_launch_description() -> LaunchDescription:
                     hardware_enabled,
                     value_type=bool,
                 ),
-                # Gesture launch never initiates movement automatically.
-                'auto_home': False,
+                'auto_home': ParameterValue(
+                    auto_home,
+                    value_type=bool,
+                ),
+                # Homing never implicitly authorizes later XYZ movement.
                 'enable_motion_after_auto_home': False,
             },
         ],
@@ -162,6 +166,14 @@ def generate_launch_description() -> LaunchDescription:
                 description=(
                     'Required together with driver_dry_run=false before real '
                     'gesture actions other than PUMP_OFF are allowed'
+                ),
+            ),
+            DeclareLaunchArgument(
+                'auto_home',
+                default_value='true',
+                description=(
+                    'Start Home automatically after the dry-run or Serial '
+                    'Driver becomes ready; motion remains disabled afterward'
                 ),
             ),
             driver,

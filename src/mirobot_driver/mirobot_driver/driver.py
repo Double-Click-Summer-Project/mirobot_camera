@@ -978,8 +978,25 @@ class MirobotDriver(Node):
             stage = self._auto_home_state
 
         if stage == "waiting_home_request":
-            if not self.dry_run and not self._is_connected():
-                return
+            if not self.dry_run:
+                if not self._is_connected():
+                    return
+
+                now = time.monotonic()
+                with self._state_lock:
+                    last_state = self._last_state
+                    status_is_fresh = self._status_is_fresh_locked(now)
+
+                # Do not issue a blind startup Home merely because the serial
+                # device opened.  A complete status frame is what populates
+                # both fields, and a fresh Idle/Alarm state is the only safe
+                # point at which automatic homing may begin.  Other states are
+                # allowed to settle instead of turning a temporary Run state
+                # into a permanent automatic-homing failure.
+                if last_state is None or not status_is_fresh:
+                    return
+                if last_state.casefold() not in {"idle", "alarm"}:
+                    return
 
             response = self._on_home(
                 Trigger.Request(),

@@ -151,7 +151,7 @@ Controller는 Serial을 직접 열지 않고 Driver의 ROS 인터페이스만 �
 | --- | --- |
 | `/mirobot/xyz_command` | meter 단위 XYZ 목표 |
 | `/mirobot/set_pump` | 펌프 ON/OFF 서비스 |
-| `/mirobot/home` | 사용자가 호출하는 수동 Home 서비스 |
+| `/mirobot/home` | `auto_home` 비활성화 시 수동 Home 또는 Home 재시도 서비스 |
 | `/mirobot/set_motion_enabled` | 이동 허용/차단 서비스 |
 | `/mirobot/dry_run` | 실제 Driver 모드 handshake |
 | `/mirobot/hardware_enabled` | Driver 하드웨어 게이트 상태 |
@@ -206,6 +206,8 @@ ros2 launch mirobot_gesture_control gesture_system.launch.py \
   hardware_enabled:=false
 ```
 
+전체 launch의 `auto_home` 기본값은 `true`다. dry-run에서는 Serial을 열지 않으므로 시작 시 Home 명령 `$H`도 로그에만 표시되고 실제 로봇은 움직이지 않는다. 자동 Home 자체를 끄려면 `auto_home:=false`를 추가한다.
+
 ### 터미널 2
 
 ```bash
@@ -232,16 +234,16 @@ ros2 launch mirobot_gesture_control gesture_system.launch.py \
 
 ### 터미널 2
 
-`/mirobot/dry_run: false`, `/mirobot/hardware_enabled: true`, `/mirobot/connected: true`를 먼저 확인한다. 자동 Home은 사용하지 않는다.
+`/mirobot/dry_run: false`, `/mirobot/hardware_enabled: true`, `/mirobot/connected: true`를 먼저 확인한다. 이 두 실행 옵션을 모두 만족한 실제 모드에서만 Driver가 시작 시 `$H`를 자동 전송한다. `driver_dry_run:=false`이더라도 `hardware_enabled:=false`이면 자동 Home을 실제로 전송하지 않는다.
+
+`auto_home:=true`이면 Driver는 최신의 완전한 상태를 받은 뒤 `$H`를 보내며 Serial이 재연결될 때마다 자동 Home을 다시 수행한다. 작업 공간을 항상 비워 두거나 자동 이동이 안전하지 않으면 `auto_home:=false`를 사용한다.
 
 ```bash
-ros2 service call /mirobot/home \
-  std_srvs/srv/Trigger "{}"
-
+ros2 topic echo /mirobot/status
 ros2 topic echo /mirobot/is_busy
 ```
 
-Home이 끝나고 `is_busy: false`가 된 뒤 echo를 종료하고 모션을 허용한다.
+Home 상태가 `non-Idle -> Idle`로 바뀌고 `is_busy: false`가 된 것을 확인한 뒤 echo를 종료한다. 모션은 자동으로 허용되지 않으므로 다음 서비스를 사용자가 직접 호출한다.
 
 ```bash
 ros2 service call /mirobot/set_motion_enabled \
@@ -249,6 +251,8 @@ ros2 service call /mirobot/set_motion_enabled \
 ```
 
 Driver는 `hardware_enabled=true`, 열린 Serial, 최신의 완전한 상태, Home 완료, 모션 허용, Idle과 not-busy를 다시 검사한다. 기본 Home 확인은 명령 뒤 `non-Idle → Idle`을 요구하며 `allow_idle_only_homing_confirmation` 기본값은 `false`다. `Victory`는 start 좌표 이동이지 Home이 아니다.
+
+자동 Home을 원하지 않으면 실제 모드 launch 명령에 `auto_home:=false`를 추가하고, 필요한 시점에 `/mirobot/home` 서비스를 수동으로 호출한다.
 
 ## 정지
 

@@ -62,6 +62,22 @@ def _safe_real_driver(now: float = 100.0) -> MirobotDriver:
     return driver
 
 
+def _auto_home_driver(*, dry_run: bool) -> tuple[MirobotDriver, _Logger]:
+    """Build the minimum state needed to exercise the auto-home timer."""
+    now = time.monotonic()
+    driver = _safe_real_driver(now)
+    logger = _Logger()
+    driver.dry_run = dry_run
+    driver._auto_home_state = "waiting_home_request"
+    driver._homed = dry_run
+    driver._motion_enabled = False
+    driver._homing_started = False
+    driver._homing_sent_time = 0.0
+    driver.enable_motion_after_auto_home = False
+    driver.get_logger = lambda: logger
+    return driver, logger
+
+
 def test_homing_requires_observed_non_idle_transition_by_default() -> None:
     driver = _safe_real_driver()
     driver._homing_started = False
@@ -84,6 +100,141 @@ def test_idle_only_homing_confirmation_is_explicit_opt_in() -> None:
 
     assert driver._homing_idle_confirmation_ready_locked(12.9) is False
     assert driver._homing_idle_confirmation_ready_locked(13.0) is True
+
+
+def test_dry_run_auto_home_logs_home_and_keeps_motion_disabled() -> None:
+    driver, logger = _auto_home_driver(dry_run=True)
+    driver._is_connected = lambda: False
+    driver._last_status_time = 0.0
+    driver._last_state = None
+
+    driver._auto_home_timer()
+
+    assert driver._auto_home_state == "waiting_home_completion"
+    assert driver._homed is True
+    assert driver._motion_enabled is False
+    assert [
+        message
+        for level, message in logger.messages
+        if level == "info" and "TX: $H" in message
+    ] == ["[dry-run] TX: $H"]
+
+    driver._auto_home_timer()
+
+    assert driver._auto_home_state == "complete"
+    assert driver._motion_enabled is False
+
+
+def test_real_auto_home_waits_for_connected_fresh_safe_status() -> None:
+    driver, _logger = _auto_home_driver(dry_run=False)
+    connected = False
+    home_calls: list[str] = []
+
+    def on_home(
+        _request: Trigger.Request,
+        response: Trigger.Response,
+    ) -> Trigger.Response:
+        home_calls.append("home")
+        response.success = True
+        response.message = "homing command sent"
+        return response
+
+    driver._is_connected = lambda: connected
+    driver._on_home = on_home
+
+    # A fresh-looking state must not matter until Serial is connected.
+    driver._last_status_time = time.monotonic()
+    driver._last_state = "Idle"
+    driver._auto_home_timer()
+
+    connected = True
+    driver._last_status_time = 0.0
+    driver._last_state = None
+    driver._auto_home_timer()
+
+    driver._last_status_time = time.monotonic() - driver.status_timeout - 1.0
+    driver._last_state = "Idle"
+    driver._auto_home_timer()
+
+    driver._last_status_time = time.monotonic()
+    driver._last_state = "Run"
+    driver._auto_home_timer()
+
+    assert home_calls == []
+    assert driver._auto_home_state == "waiting_home_request"
+
+
+def test_real_auto_home_proceeds_from_fresh_idle_status() -> None:
+    driver, _logger = _auto_home_driver(dry_run=False)
+    home_calls: list[str] = []
+
+    def on_home(
+        _request: Trigger.Request,
+        response: Trigger.Response,
+    ) -> Trigger.Response:
+        home_calls.append("home")
+        response.success = True
+        response.message = "homing command sent"
+        return response
+
+    driver._is_connected = lambda: True
+    driver._last_status_time = time.monotonic()
+    driver._last_state = "Idle"
+    driver._on_home = on_home
+
+    driver._auto_home_timer()
+
+    assert home_calls == ["home"]
+    assert driver._auto_home_state == "waiting_home_completion"
+    assert driver._motion_enabled is False
+
+
+def test_real_auto_home_allows_fresh_alarm_status() -> None:
+    driver, _logger = _auto_home_driver(dry_run=False)
+    home_calls: list[str] = []
+
+    def on_home(
+        _request: Trigger.Request,
+        response: Trigger.Response,
+    ) -> Trigger.Response:
+        home_calls.append("home")
+        response.success = True
+        response.message = "homing command sent"
+        return response
+
+    driver._is_connected = lambda: True
+    driver._last_status_time = time.monotonic()
+    driver._last_state = "Alarm"
+    driver._on_home = on_home
+
+    driver._auto_home_timer()
+
+    assert home_calls == ["home"]
+    assert driver._auto_home_state == "waiting_home_completion"
+
+
+def test_real_auto_home_fails_closed_without_hardware_authorization() -> None:
+    driver, logger = _auto_home_driver(dry_run=False)
+
+    def fail_serial_write(*_args: object, **_kwargs: object) -> bool:
+        raise AssertionError(
+            "automatic Home must not reach the serial writer"
+        )
+
+    driver.hardware_enabled = False
+    driver._is_connected = lambda: True
+    driver._last_status_time = time.monotonic()
+    driver._last_state = "Idle"
+    driver._send_line = fail_serial_write
+
+    driver._auto_home_timer()
+
+    assert driver._auto_home_state == "failed"
+    assert driver._motion_enabled is False
+    assert any(
+        level == "error" and "hardware access is disabled" in message
+        for level, message in logger.messages
+    )
 
 
 def test_real_home_and_motion_enable_require_hardware_authorization() -> None:
