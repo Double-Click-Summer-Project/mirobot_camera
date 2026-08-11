@@ -16,15 +16,25 @@ from rclpy.qos import (
     ReliabilityPolicy,
 )
 
+from sensor_msgs.msg import JointState
+
 from std_msgs.msg import Bool, String
 
 from std_srvs.srv import SetBool
 
 from .control_logic import (
-    ACTION_READY,
+    ACTION_KEYBOARD_CONTROL,
     ActionDecision,
-    DEFAULT_READY_TIMEOUT_S,
+    DEFAULT_DRY_RUN_INITIAL_XYZ_M,
+    DEFAULT_KEYBOARD_ACTIVE_TIMEOUT_S,
+    DEFAULT_KEYBOARD_STEP_M,
+    DEFAULT_XYZ_FEEDBACK_TIMEOUT_S,
     GestureActionPlanner,
+    JOINT_NAMES,
+)
+from .keyboard_protocol import (
+    decode_keyboard_command,
+    decode_keyboard_gate,
 )
 
 
@@ -54,7 +64,23 @@ class GestureController(Node):
         super().__init__('gesture_controller')
 
         self.declare_parameter('gesture_topic', '/gesture_cmd')
-        self.declare_parameter('xyz_topic', '/mirobot/xyz_command')
+        self.declare_parameter(
+            'keyboard_active_topic',
+            '/gesture_keyboard_active',
+        )
+        self.declare_parameter(
+            'keyboard_command_topic',
+            '/gesture_keyboard_cmd',
+        )
+        self.declare_parameter(
+            'xyz_topic',
+            '/mirobot/xyz_command',
+        )
+        self.declare_parameter(
+            'joint_command_topic',
+            '/mirobot/joint_command',
+        )
+        self.declare_parameter('xyz_feedback_topic', '/mirobot/xyz')
         self.declare_parameter('pump_service', '/mirobot/set_pump')
         self.declare_parameter('busy_topic', '/mirobot/is_busy')
         self.declare_parameter(
@@ -67,22 +93,38 @@ class GestureController(Node):
         self.declare_parameter('driver_dry_run', False)
         self.declare_parameter('hardware_enabled', False)
         self.declare_parameter(
-            'ready_timeout_s',
-            DEFAULT_READY_TIMEOUT_S,
+            'keyboard_active_timeout_s',
+            DEFAULT_KEYBOARD_ACTIVE_TIMEOUT_S,
         )
         self.declare_parameter(
-            'pick_position_m',
-            [0.2, 0.0, 0.15],
+            'xyz_feedback_timeout_s',
+            DEFAULT_XYZ_FEEDBACK_TIMEOUT_S,
         )
         self.declare_parameter(
-            'start_position_m',
-            [0.2, 0.0, 0.22],
+            'keyboard_step_m',
+            DEFAULT_KEYBOARD_STEP_M,
         )
-        self.declare_parameter('pick_position_configured', False)
-        self.declare_parameter('start_position_configured', False)
+        self.declare_parameter(
+            'dry_run_initial_xyz_m',
+            list(DEFAULT_DRY_RUN_INITIAL_XYZ_M),
+        )
 
         gesture_topic = str(self.get_parameter('gesture_topic').value)
-        xyz_topic = str(self.get_parameter('xyz_topic').value)
+        keyboard_active_topic = str(
+            self.get_parameter('keyboard_active_topic').value
+        )
+        keyboard_command_topic = str(
+            self.get_parameter('keyboard_command_topic').value
+        )
+        xyz_topic = str(
+            self.get_parameter('xyz_topic').value
+        )
+        joint_command_topic = str(
+            self.get_parameter('joint_command_topic').value
+        )
+        xyz_feedback_topic = str(
+            self.get_parameter('xyz_feedback_topic').value
+        )
         pump_service = str(self.get_parameter('pump_service').value)
         busy_topic = str(self.get_parameter('busy_topic').value)
         motion_enabled_topic = str(
@@ -105,20 +147,17 @@ class GestureController(Node):
             hardware_enabled=bool(
                 self.get_parameter('hardware_enabled').value
             ),
-            pick_position_m=list(
-                self.get_parameter('pick_position_m').value
+            keyboard_active_timeout_s=float(
+                self.get_parameter('keyboard_active_timeout_s').value
             ),
-            start_position_m=list(
-                self.get_parameter('start_position_m').value
+            xyz_feedback_timeout_s=float(
+                self.get_parameter('xyz_feedback_timeout_s').value
             ),
-            pick_position_configured=bool(
-                self.get_parameter('pick_position_configured').value
+            keyboard_step_m=float(
+                self.get_parameter('keyboard_step_m').value
             ),
-            start_position_configured=bool(
-                self.get_parameter('start_position_configured').value
-            ),
-            ready_timeout_s=float(
-                self.get_parameter('ready_timeout_s').value
+            dry_run_initial_xyz_m=list(
+                self.get_parameter('dry_run_initial_xyz_m').value
             ),
         )
 
@@ -127,6 +166,11 @@ class GestureController(Node):
         self._xyz_publisher = self.create_publisher(
             Point,
             xyz_topic,
+            command_qos,
+        )
+        self._joint_publisher = self.create_publisher(
+            JointState,
+            joint_command_topic,
             command_qos,
         )
         self._pump_client = self.create_client(SetBool, pump_service)
@@ -139,6 +183,24 @@ class GestureController(Node):
             gesture_topic,
             self._on_gesture,
             command_qos,
+        )
+        self.create_subscription(
+            String,
+            keyboard_active_topic,
+            self._on_keyboard_active,
+            command_qos,
+        )
+        self.create_subscription(
+            String,
+            keyboard_command_topic,
+            self._on_keyboard_command,
+            command_qos,
+        )
+        self.create_subscription(
+            Point,
+            xyz_feedback_topic,
+            self._on_xyz_feedback,
+            state_qos,
         )
         self.create_subscription(
             Bool,
@@ -167,8 +229,8 @@ class GestureController(Node):
 
         if self._planner.controller_dry_run:
             self.get_logger().warning(
-                'Controller dry-run is active: no pump service or XYZ topic '
-                'command will be sent'
+                'Controller dry-run is active: no pump service, joint topic, '
+                'or XYZ topic command will be sent'
             )
         elif self._planner.driver_dry_run:
             self.get_logger().warning(
@@ -177,8 +239,8 @@ class GestureController(Node):
             )
         elif self._planner.hardware_enabled:
             self.get_logger().warning(
-                'REAL HARDWARE gesture actions are enabled; homing and motion '
-                'enable still remain explicit operator steps'
+                'REAL HARDWARE gesture and keyboard actions are enabled; '
+                'driver homing and motion-enable gates remain mandatory'
             )
         else:
             self.get_logger().warning(
@@ -187,8 +249,10 @@ class GestureController(Node):
             )
 
         self.get_logger().info(
-            f'Gesture controller listening on {gesture_topic}; show '
-            'Open_Palm to arm one PUMP_ON or motion command'
+            f'Gesture controller listening on {gesture_topic}; hold '
+            'Open_Palm for keyboard XYZ control '
+            '(W/S=X, A/D=Y, R/F=Z, '
+            f'step={self._planner.keyboard_step_m:.3f} m)'
         )
 
     @property
@@ -212,21 +276,65 @@ class GestureController(Node):
             driver_dry_run=message.data,
         )
 
+    def _on_keyboard_active(self, message: String) -> None:
+        try:
+            event = decode_keyboard_gate(message.data)
+        except ValueError as exc:
+            self._planner.deactivate_keyboard()
+            self.get_logger().warning(
+                f'Rejected malformed keyboard gate envelope: {exc}'
+            )
+            return
+        accepted = self._planner.update_keyboard_active(
+            event.active,
+            source_monotonic_ns=event.timestamp_ns,
+            source_activation_ns=event.activation_ns,
+        )
+        if not accepted:
+            self.get_logger().warning(
+                'Rejected unsafe keyboard gate envelope: '
+                f'timestamp_ns={event.timestamp_ns}, '
+                f'activation_ns={event.activation_ns}'
+            )
+
+    def _on_xyz_feedback(self, message: Point) -> None:
+        accepted = self._planner.update_xyz(
+            (message.x, message.y, message.z)
+        )
+        if not accepted:
+            self.get_logger().warning(
+                'Discarded non-finite XYZ feedback; keyboard motion remains '
+                'blocked until valid feedback arrives'
+            )
+
+    def _on_keyboard_command(self, message: String) -> None:
+        try:
+            event = decode_keyboard_command(message.data)
+        except ValueError as exc:
+            self.get_logger().warning(
+                f'Rejected malformed keyboard command envelope: {exc}'
+            )
+            return
+        self._route_decision(
+            self._planner.handle_keyboard(
+                event.key,
+                source_monotonic_ns=event.timestamp_ns,
+                source_activation_ns=event.activation_ns,
+            )
+        )
+
     def _on_gesture(self, message: String) -> None:
         decision = self._planner.handle(message.data)
-        if decision.action == ACTION_READY:
-            if decision.reason == 'ready_armed':
-                self.get_logger().info(
-                    'READY armed temporarily: the next PUMP_ON or motion '
-                    'attempt may be routed'
-                )
-            else:
-                self.get_logger().warning(
-                    'READY not armed: '
-                    f'reason={decision.reason}'
-                )
+        if decision.action == ACTION_KEYBOARD_CONTROL:
+            self.get_logger().info(
+                'KEYBOARD_CONTROL: keep Open_Palm visible and use '
+                'W/S for X, A/D for Y, R/F for Z'
+            )
             return
+        self._route_decision(decision)
 
+    def _route_decision(self, decision: ActionDecision) -> None:
+        """Log a blocked decision or dispatch its single requested output."""
         if not decision.dispatch:
             level = (
                 self.get_logger().info
@@ -242,12 +350,28 @@ class GestureController(Node):
         if decision.pump_enabled is not None:
             self._send_pump(decision)
             return
+        if decision.joint_positions_rad is not None:
+            self._send_joint_position(decision)
+            return
         if decision.target_position_m is not None:
             self._send_position(decision)
             return
 
         self.get_logger().error(
             f'Internal error: action {decision.action} has no output'
+        )
+
+    def _send_joint_position(self, decision: ActionDecision) -> None:
+        target = decision.joint_positions_rad
+        if target is None:
+            return
+        message = JointState()
+        message.header.stamp = self.get_clock().now().to_msg()
+        message.name = list(JOINT_NAMES)
+        message.position = list(target)
+        self._joint_publisher.publish(message)
+        self.get_logger().info(
+            f'Sent {decision.action}: joint1..joint6=0 rad'
         )
 
     def _send_position(self, decision: ActionDecision) -> None:

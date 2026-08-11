@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 import time
-from typing import Optional
+from typing import Any, Optional
 
 import rclpy
 from rclpy.executors import ExternalShutdownException
@@ -27,6 +27,10 @@ from .gesture_logic import (
     resolve_model_path,
     StableGestureCommandLatch,
 )
+from .keyboard_protocol import (
+    encode_keyboard_command,
+    encode_keyboard_gate,
+)
 from .mediapipe_gesture_test import (
     _build_overlay_lines,
     _create_recognizer,
@@ -38,10 +42,45 @@ from .mediapipe_gesture_test import (
     _state_color,
     _update_fps,
     _video_timestamp_ms,
+    GREEN,
+    OverlayLine,
+    YELLOW,
 )
 
 
 WINDOW_TITLE = 'Mirobot Gesture Recognizer - q/ESC to quit'
+OPEN_PALM_GESTURE = 'Open_Palm'
+KEYBOARD_COMMANDS = {
+    ord(key): key.lower()
+    for key in 'wsadrfWSADRF'
+}
+KEYBOARD_HELP = 'Keys: W/S=+X/-X  A/D=+Y/-Y  R/F=+Z/-Z'
+
+
+def _is_keyboard_active(state: Any) -> bool:
+    """Allow jog keys only throughout a stable Open_Palm interval."""
+    return bool(
+        state.stable
+        and state.supported
+        and state.gesture_name == OPEN_PALM_GESTURE
+    )
+
+
+def _keyboard_command(key: int, active: bool) -> Optional[str]:
+    """Translate an OpenCV key code only while keyboard control is active."""
+    if not active:
+        return None
+    return KEYBOARD_COMMANDS.get(key)
+
+
+def _keyboard_overlay_lines(active: bool) -> list[OverlayLine]:
+    """Build the always-visible keyboard lock status and axis key guide."""
+    status = 'ACTIVE' if active else 'LOCKED'
+    color = GREEN if active else YELLOW
+    return [
+        OverlayLine(f'Keyboard: {status}', color),
+        OverlayLine(KEYBOARD_HELP, color),
+    ]
 
 
 class GestureRecognizerNode(Node):
@@ -63,6 +102,14 @@ class GestureRecognizerNode(Node):
         self.declare_parameter('show_window', True)
         self.declare_parameter('timer_period_s', 0.01)
         self.declare_parameter('gesture_topic', '/gesture_cmd')
+        self.declare_parameter(
+            'keyboard_active_topic',
+            '/gesture_keyboard_active',
+        )
+        self.declare_parameter(
+            'keyboard_command_topic',
+            '/gesture_keyboard_cmd',
+        )
 
         self._camera_index = int(
             self.get_parameter('camera_index').value
@@ -84,6 +131,12 @@ class GestureRecognizerNode(Node):
         )
         gesture_topic = str(
             self.get_parameter('gesture_topic').value
+        )
+        keyboard_active_topic = str(
+            self.get_parameter('keyboard_active_topic').value
+        )
+        keyboard_command_topic = str(
+            self.get_parameter('keyboard_command_topic').value
         )
         explicit_model = str(
             self.get_parameter('model_path').value
@@ -108,6 +161,10 @@ class GestureRecognizerNode(Node):
         self._capture = None
         self._recognizer = None
         self._cv2 = None
+        self._keyboard_active_publisher = None
+        self._keyboard_command_publisher = None
+        self._keyboard_active = False
+        self._keyboard_activation_ns = 0
         self._cleaned = False
         self._exit_code = 0
 
@@ -166,6 +223,17 @@ class GestureRecognizerNode(Node):
                 gesture_topic,
                 command_qos,
             )
+            self._keyboard_active_publisher = self.create_publisher(
+                String,
+                keyboard_active_topic,
+                command_qos,
+            )
+            self._keyboard_command_publisher = self.create_publisher(
+                String,
+                keyboard_command_topic,
+                command_qos,
+            )
+            self._publish_keyboard_active(False)
             self._timer = self.create_timer(
                 timer_period,
                 self._process_frame,
@@ -175,15 +243,69 @@ class GestureRecognizerNode(Node):
             raise
         self.get_logger().info(
             f'Recognizer ready: camera={self._camera_index}, '
-            f'model={self._model_path}, topic={gesture_topic}'
+            f'model={self._model_path}, topic={gesture_topic}, '
+            f'keyboard_active_topic={keyboard_active_topic}, '
+            f'keyboard_command_topic={keyboard_command_topic}'
         )
 
     def _stop_after_error(self, message: str) -> None:
         self.get_logger().error(message)
         self._exit_code = 1
+        self._publish_keyboard_active(False, best_effort=True)
         self._timer.cancel()
         if rclpy.ok():
             rclpy.shutdown()
+
+    def _publish_keyboard_active(
+        self,
+        active: bool,
+        timestamp_ns: Optional[int] = None,
+        *,
+        best_effort: bool = False,
+    ) -> None:
+        """Publish the per-frame keyboard gate, optionally during cleanup."""
+        event_time_ns = (
+            time.monotonic_ns()
+            if timestamp_ns is None
+            else timestamp_ns
+        )
+        is_active = bool(active)
+        if is_active and not self._keyboard_active:
+            self._keyboard_activation_ns = event_time_ns
+        self._keyboard_active = is_active
+        publisher = self._keyboard_active_publisher
+        if publisher is None:
+            return
+        message = String()
+        message.data = encode_keyboard_gate(
+            self._keyboard_active,
+            event_time_ns,
+            self._keyboard_activation_ns,
+        )
+        try:
+            publisher.publish(message)
+        except Exception:  # noqa: B902 - shutdown invalidates ROS handles.
+            if not best_effort:
+                raise
+
+    def _publish_keyboard_command(
+        self,
+        key: int,
+        active: bool,
+        timestamp_ns: int,
+    ) -> bool:
+        """Publish one normalized jog key if the current frame permits it."""
+        command = _keyboard_command(key, active)
+        if command is None:
+            return False
+        message = String()
+        message.data = encode_keyboard_command(
+            command,
+            timestamp_ns,
+            self._keyboard_activation_ns,
+        )
+        self._keyboard_command_publisher.publish(message)
+        return True
 
     def _process_frame(self) -> None:
         try:
@@ -200,7 +322,8 @@ class GestureRecognizerNode(Node):
             )
             return
 
-        now = time.monotonic()
+        frame_timestamp_ns = time.monotonic_ns()
+        now = frame_timestamp_ns / 1_000_000_000.0
         self._fps = _update_fps(
             now,
             self._previous_frame_time,
@@ -250,19 +373,29 @@ class GestureRecognizerNode(Node):
                 f'(score={state.score:.2f})'
             )
 
+        keyboard_active = _is_keyboard_active(state)
+        try:
+            self._publish_keyboard_active(
+                keyboard_active,
+                frame_timestamp_ns,
+            )
+        except Exception as exc:  # noqa: B902 - ROS failures vary.
+            self._stop_after_error(
+                f'Failed to publish keyboard active state: {exc}'
+            )
+            return
+
         if not self._show_window:
             return
         color = _state_color(state)
         _draw_hand(self._cv2, frame, observation.landmarks, color)
-        _draw_information_panel(
-            self._cv2,
-            frame,
-            _build_overlay_lines(
-                state,
-                min_score=self._stabilizer.min_score,
-                fps=self._fps,
-            ),
+        overlay_lines = _build_overlay_lines(
+            state,
+            min_score=self._stabilizer.min_score,
+            fps=self._fps,
         )
+        overlay_lines.extend(_keyboard_overlay_lines(keyboard_active))
+        _draw_information_panel(self._cv2, frame, overlay_lines)
         try:
             self._cv2.imshow(WINDOW_TITLE, frame)
             key = self._cv2.waitKey(1) & 0xFF
@@ -273,14 +406,27 @@ class GestureRecognizerNode(Node):
             return
         if key in (ord('q'), 27):
             self.get_logger().info('Closing gesture recognizer')
+            self._publish_keyboard_active(False, best_effort=True)
             self._timer.cancel()
             if rclpy.ok():
                 rclpy.shutdown()
+            return
+        try:
+            self._publish_keyboard_command(
+                key,
+                keyboard_active,
+                frame_timestamp_ns,
+            )
+        except Exception as exc:  # noqa: B902 - ROS failures vary.
+            self._stop_after_error(
+                f'Failed to publish keyboard command: {exc}'
+            )
 
     def _cleanup_runtime(self) -> None:
         if self._cleaned:
             return
         self._cleaned = True
+        self._publish_keyboard_active(False, best_effort=True)
         if self._capture is not None:
             try:
                 self._capture.release()

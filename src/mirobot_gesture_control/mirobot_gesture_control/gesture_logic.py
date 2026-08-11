@@ -26,9 +26,8 @@ MODEL_DOWNLOAD_URL = (
 GESTURE_ACTIONS: Mapping[str, str] = {
     'Thumb_Up': 'PUMP_ON',
     'Thumb_Down': 'PUMP_OFF',
-    'Closed_Fist': 'MOVE_TO_PICK',
     'Victory': 'RETURN_TO_START',
-    'Open_Palm': 'READY',
+    'Open_Palm': 'KEYBOARD_CONTROL',
 }
 
 STATUS_NO_HAND = 'no_hand'

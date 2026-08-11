@@ -10,11 +10,17 @@ gesture_recognizer_node:
     show_window: true
     timer_period_s: 0.01
     gesture_topic: /gesture_cmd
+    keyboard_active_topic: /gesture_keyboard_active
+    keyboard_command_topic: /gesture_keyboard_cmd
 
 gesture_controller:
   ros__parameters:
     gesture_topic: /gesture_cmd
+    keyboard_active_topic: /gesture_keyboard_active
+    keyboard_command_topic: /gesture_keyboard_cmd
     xyz_topic: /mirobot/xyz_command
+    joint_command_topic: /mirobot/joint_command
+    xyz_feedback_topic: /mirobot/xyz
     pump_service: /mirobot/set_pump
     busy_topic: /mirobot/is_busy
     motion_enabled_topic: /mirobot/motion_enabled
@@ -27,12 +33,11 @@ gesture_controller:
     dry_run: true
     driver_dry_run: false
     hardware_enabled: false
-    ready_timeout_s: 5.0
+    keyboard_active_timeout_s: 0.3
+    xyz_feedback_timeout_s: 0.5
+    keyboard_step_m: 0.005
 
-    # Valid in-range examples for dry-run only.  They are deliberately marked
-    # unconfigured and cannot move a real driver until the operator validates
-    # the installation-specific positions and sets the matching flags true.
-    pick_position_m: [0.200, 0.000, 0.150]
-    start_position_m: [0.200, 0.000, 0.220]
-    pick_position_configured: false
-    start_position_configured: false
+    # The dry-run driver has no physical status stream, so keyboard commands
+    # start from this safe example. A real driver always requires fresh
+    # /mirobot/xyz feedback and never falls back to this value.
+    dry_run_initial_xyz_m: [0.200, 0.000, 0.220]

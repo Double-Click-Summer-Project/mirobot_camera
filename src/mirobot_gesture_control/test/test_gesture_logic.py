@@ -81,19 +81,19 @@ def test_hold_time_uses_elapsed_seconds() -> None:
 
     first = stabilizer.update(
         hand_detected=True,
-        gesture_name='Closed_Fist',
+        gesture_name='Thumb_Up',
         score=0.95,
         now=0.0,
     )
     holding = stabilizer.update(
         hand_detected=True,
-        gesture_name='Closed_Fist',
+        gesture_name='Thumb_Up',
         score=0.95,
         now=0.35,
     )
     stable = stabilizer.update(
         hand_detected=True,
-        gesture_name='Closed_Fist',
+        gesture_name='Thumb_Up',
         score=0.95,
         now=DEFAULT_HOLD_SECONDS,
     )
@@ -109,10 +109,10 @@ def test_hold_time_uses_elapsed_seconds() -> None:
 def test_hold_boundary_is_stable_from_a_nonzero_time_origin() -> None:
     """Floating-point subtraction must not delay an exact hold boundary."""
     stabilizer = make_stabilizer()
-    stabilizer.update(True, 'Closed_Fist', 0.95, now=10.0)
-    stabilizer.update(True, 'Closed_Fist', 0.95, now=10.4)
+    stabilizer.update(True, 'Thumb_Up', 0.95, now=10.0)
+    stabilizer.update(True, 'Thumb_Up', 0.95, now=10.4)
 
-    stable = stabilizer.update(True, 'Closed_Fist', 0.95, now=10.7)
+    stable = stabilizer.update(True, 'Thumb_Up', 0.95, now=10.7)
 
     assert stable.hold_time == pytest.approx(DEFAULT_HOLD_SECONDS)
     assert stable.stable is True
@@ -234,26 +234,28 @@ def test_explicit_reset_clears_hold_time() -> None:
 
 
 def test_all_supported_gestures_have_the_expected_action() -> None:
-    """The display-only action mapping covers exactly the five gestures."""
+    """The display-only action mapping covers exactly the four controls."""
     assert GESTURE_ACTIONS == {
         'Thumb_Up': 'PUMP_ON',
         'Thumb_Down': 'PUMP_OFF',
-        'Closed_Fist': 'MOVE_TO_PICK',
         'Victory': 'RETURN_TO_START',
-        'Open_Palm': 'READY',
+        'Open_Palm': 'KEYBOARD_CONTROL',
     }
 
 
-def test_unsupported_gesture_is_reported_without_stabilizing() -> None:
-    """A MediaPipe canned gesture outside the supported set stays harmless."""
+@pytest.mark.parametrize('gesture_name', ['Closed_Fist', 'Pointing_Up'])
+def test_unsupported_gesture_is_reported_without_stabilizing(
+    gesture_name: str,
+) -> None:
+    """Removed and unrelated MediaPipe gestures both stay harmless."""
     state = make_stabilizer().update(
         hand_detected=True,
-        gesture_name='Pointing_Up',
+        gesture_name=gesture_name,
         score=0.99,
         now=5.0,
     )
 
-    assert state.gesture_name == 'Pointing_Up'
+    assert state.gesture_name == gesture_name
     assert state.score == pytest.approx(0.99)
     assert state.supported is False
     assert state.stable is False

@@ -41,6 +41,22 @@ def test_joint_command_reorders_names_and_converts_radians_to_degrees():
     )
 
 
+def test_victory_zero_joint_target_builds_absolute_start_command():
+    command = make_joint_command(
+        JOINT_NAMES,
+        (0.0,) * 6,
+        JOINT_NAMES,
+        JOINT_LOWER,
+        JOINT_UPPER,
+        2000,
+    )
+
+    assert command == (
+        "M21 G90 X0.00 Y0.00 Z0.00 "
+        "A0.00 B0.00 C0.00 F2000"
+    )
+
+
 def test_unnamed_joint_state_requires_exactly_six_finite_positions():
     positions = ordered_joint_positions([], [0.0] * 6, JOINT_NAMES)
     assert positions == [0.0] * 6
